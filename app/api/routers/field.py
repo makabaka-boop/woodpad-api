@@ -186,3 +186,41 @@ def cancel_reservation(
     示例请求: POST /field/reservations/1/cancel?reason=临时有事
     """
     return reservation.cancel_reservation(db, reservation_id=reservation_id, reason=reason)
+
+
+@router.get("/reservations/{reservation_id}", response_model=ReservationResponse)
+def get_reservation_detail(
+    reservation_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    获取预约详情。
+
+    包含预约的完整信息：预约人、预约拓包、预约时间、过期时间、状态等。
+    查询时会自动释放已超时的预约。
+    """
+    res = reservation.get_reservation_detail(db, reservation_id=reservation_id)
+    if not res:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="预约记录不存在"
+        )
+    return res
+
+
+@router.get("/reservations/guide/{guide_id}", response_model=List[ReservationResponse])
+def get_guide_reservations(
+    guide_id: int,
+    skip: int = 0,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    获取指定讲解员的所有预约记录。
+
+    按预约时间倒序排列，包含该讲解员的所有状态的预约。
+    查询时会自动释放已超时的预约。
+    """
+    return reservation.get_guide_reservations(db, guide_id=guide_id, skip=skip, limit=limit)

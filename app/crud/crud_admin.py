@@ -2,13 +2,14 @@ from sqlalchemy.orm import Session
 from typing import List, Optional, Type, TypeVar, Generic
 from fastapi import HTTPException, status
 
-from app.models.models import WoodTheme, Cabinet, Guide, InkBatch, InkPad
+from app.models.models import WoodTheme, Cabinet, Guide, InkBatch, InkPad, Reservation
 from app.schemas.schemas import (
     WoodThemeCreate, WoodThemeUpdate,
     CabinetCreate, CabinetUpdate,
     GuideCreate, GuideUpdate,
     InkBatchCreate, InkBatchUpdate,
-    InkPadCreate, InkPadUpdate
+    InkPadCreate, InkPadUpdate,
+    CANCEL_TRIGGER_STATUSES
 )
 
 ModelType = TypeVar("ModelType")
@@ -220,6 +221,8 @@ class CRUDInkPad(CRUDBase[InkPad, InkPadCreate, InkPadUpdate]):
         db_obj: InkPad,
         obj_in: InkPadUpdate
     ) -> InkPad:
+        from datetime import datetime
+
         if obj_in.pad_number and obj_in.pad_number != db_obj.pad_number:
             existing = db.query(InkPad).filter(InkPad.pad_number == obj_in.pad_number).first()
             if existing:
@@ -252,7 +255,28 @@ class CRUDInkPad(CRUDBase[InkPad, InkPadCreate, InkPadUpdate]):
                     detail="墨垫批次不存在"
                 )
 
-        return super().update(db, db_obj=db_obj, obj_in=obj_in)
+        old_status = db_obj.status
+        new_status = obj_in.status
+
+        result = super().update(db, db_obj=db_obj, obj_in=obj_in)
+
+        if new_status and new_status != old_status and new_status in CANCEL_TRIGGER_STATUSES:
+            reservations = db.query(Reservation).filter(
+                Reservation.pad_id == db_obj.id,
+                Reservation.status == "已预约待领取"
+            ).all()
+
+            now = datetime.utcnow()
+            for res in reservations:
+                res.status = "已取消"
+                res.cancel_time = now
+                res.cancel_reason = f"管理员将拓包状态修改为「{new_status}」，预约自动取消"
+
+            if reservations:
+                db.commit()
+                db.refresh(result)
+
+        return result
 
     def get_active_pad(self, db: Session, pad_id: int) -> Optional[InkPad]:
         return db.query(InkPad).filter(

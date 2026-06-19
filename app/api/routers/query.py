@@ -247,3 +247,36 @@ def get_reservation_statistics(
         timeout_stats=ReservationTimeoutStats(**timeout_data),
         theme_heat=[ThemeReservationHeat(**t) for t in theme_heat_data]
     )
+
+
+@router.get("/reservations/expiring-soon", response_model=List[ReservationResponse])
+def get_expiring_soon_reservations(
+    minutes: int = Query(10, ge=1, le=60, description="即将过期的时间阈值（分钟）"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    获取即将过期的预约列表。
+
+    查询指定分钟内即将过期但尚未领取的预约，用于现场提醒。
+    按过期时间升序排列，最早过期的排在前面。
+
+    - minutes: 时间阈值，默认10分钟，范围1-60分钟
+    """
+    return reservation.get_expiring_soon_reservations(db, minutes=minutes)
+
+
+@router.get("/reservations/expired", response_model=List[ReservationResponse])
+def get_expired_reservations(
+    skip: int = 0,
+    limit: int = 100,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    获取已过期未领取的预约历史列表。
+
+    即状态为「超时释放」的预约记录，按释放时间倒序排列。
+    查询时会先自动释放当前已超时但未处理的预约。
+    """
+    return reservation.get_expired_uncollected_reservations(db)[skip:skip+limit]

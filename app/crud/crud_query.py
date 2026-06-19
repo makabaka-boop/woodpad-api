@@ -3,13 +3,14 @@ from datetime import datetime, timedelta
 from typing import List, Dict, Any
 from sqlalchemy import and_, func, case
 
-from app.models.models import BorrowRecord, InkPad, WoodTheme, Cabinet, Guide, InkBatch
+from app.models.models import BorrowRecord, InkPad, WoodTheme, Cabinet, Guide, InkBatch, Reservation
 from app.schemas.schemas import (
     QueryFilter, StatisticsResponse, HighLossTheme,
     PendingCleanItem, DurationDistribution, AlertResponse
 )
 from app.core.config import settings
 from app.crud.crud_borrow import borrow
+from app.crud.crud_reservation import reservation as reservation_crud
 
 
 class CRUDQuery:
@@ -212,6 +213,47 @@ class CRUDQuery:
                     "pads_in_conflict": pads
                 },
                 level="warning"
+            ))
+
+        expiring_soon = reservation_crud.get_expiring_soon_reservations(db, minutes=10)
+        for res in expiring_soon:
+            minutes_left = round((res.expire_time - datetime.utcnow()).total_seconds() / 60, 1)
+            pad_number = res.pad.pad_number if res.pad else "未分配"
+            guide_name = res.guide.name if res.guide else "未知讲解员"
+            theme_name = res.theme.name if res.theme else ""
+            alerts.append(AlertResponse(
+                alert_type="预约即将过期",
+                message=f"预约「{pad_number}」将在{minutes_left}分钟后过期，预约人：{guide_name}" + (f"（{theme_name}）" if theme_name else ""),
+                details={
+                    "reservation_id": res.id,
+                    "pad_id": res.pad_id,
+                    "pad_number": pad_number,
+                    "guide_id": res.guide_id,
+                    "guide_name": guide_name,
+                    "theme_name": theme_name,
+                    "expire_time": res.expire_time.isoformat(),
+                    "minutes_left": minutes_left
+                },
+                level="warning"
+            ))
+
+        newly_expired = reservation_crud.release_expired_reservations(db)
+        for res in newly_expired:
+            pad_number = res.pad.pad_number if res.pad else "未分配"
+            guide_name = res.guide.name if res.guide else "未知讲解员"
+            alerts.append(AlertResponse(
+                alert_type="预约超时释放",
+                message=f"预约「{pad_number}」已超时未领取，系统自动释放，原预约人：{guide_name}",
+                details={
+                    "reservation_id": res.id,
+                    "pad_id": res.pad_id,
+                    "pad_number": pad_number,
+                    "guide_id": res.guide_id,
+                    "guide_name": guide_name,
+                    "expire_time": res.expire_time.isoformat(),
+                    "release_time": res.cancel_time.isoformat() if res.cancel_time else None
+                },
+                level="info"
             ))
 
         return alerts

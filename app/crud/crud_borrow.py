@@ -32,6 +32,9 @@ class CRUDBorrow:
             db.flush()
 
     def check_pad_borrowable(self, db: Session, pad_id: int) -> Tuple[bool, Optional[str]]:
+        from app.crud.crud_reservation import reservation as reservation_crud
+        reservation_crud.release_expired_reservations(db)
+
         pad = db.query(InkPad).filter(
             InkPad.id == pad_id,
             InkPad.is_active == True
