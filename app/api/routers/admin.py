@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from typing import List
+from typing import List, Optional
 
 from app.core.database import get_db
 from app.core.security import get_current_active_user
@@ -13,7 +13,7 @@ from app.schemas.schemas import (
     GuideCreate, GuideUpdate, GuideResponse,
     InkBatchCreate, InkBatchUpdate, InkBatchResponse,
     InkPadCreate, InkPadUpdate, InkPadResponse,
-    ReservationConfigUpdate
+    ReservationConfigUpdate, BatchConfigResponse, ReservationConfigSummary
 )
 
 router = APIRouter(prefix="/admin", tags=["管理员维护"])
@@ -322,7 +322,7 @@ def update_reservation_config(
     current_user: User = Depends(get_current_active_user)
 ):
     """
-    配置拓包预约参数。
+    配置单个拓包预约参数。
 
     - **reservation_enabled**: 是否允许预约（true/false）
     - **max_reserve_minutes**: 单次预约最长保留时长（1~1440分钟，即最长24小时）
@@ -338,3 +338,51 @@ def update_reservation_config(
     示例响应包含拓包完整信息，其中 `reservation_enabled` 和 `max_reserve_minutes` 字段反映最新配置。
     """
     return reservation.update_pad_reservation_config(db, pad_id=pad_id, config_in=config_in)
+
+
+@router.put("/reservation-config/batch", response_model=BatchConfigResponse)
+def batch_update_reservation_config(
+    config_in: ReservationConfigUpdate,
+    theme_id: Optional[int] = None,
+    cabinet_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user)
+):
+    """
+    批量配置拓包预约参数。
+
+    可按主题或柜位批量更新，也可对全部拓包生效：
+    - **theme_id**: 可选，仅更新指定主题下的拓包
+    - **cabinet_id**: 可选，仅更新指定柜位的拓包
+    - 两者都不传时，更新全部活跃拓包
+
+    示例请求: PUT /admin/reservation-config/batch?theme_id=1
+    Body:
+    ```json
+    {
+      "reservation_enabled": true,
+      "max_reserve_minutes": 90
+    }
+    ```
+
+    响应返回更新数量和匹配总数。
+    """
+    return reservation.batch_update_reservation_config(
+        db, config_in=config_in, theme_id=theme_id, cabinet_id=cabinet_id
+    )
+
+
+@router.get("/reservation-config/summary", response_model=ReservationConfigSummary)
+def get_reservation_config_summary(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user)
+):
+    """
+    获取预约配置汇总信息。
+
+    返回：
+    - 总拓包数
+    - 已开启/关闭预约的拓包数
+    - 预约时长配置的最小值、最大值、平均值
+    """
+    return reservation.get_reservation_config_summary(db)

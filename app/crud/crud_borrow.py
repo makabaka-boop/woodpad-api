@@ -31,20 +31,32 @@ class CRUDBorrow:
         if reservations:
             db.flush()
 
-    def check_pad_borrowable(self, db: Session, pad_id: int) -> Tuple[bool, Optional[str]]:
+    def check_pad_borrowable(
+        self,
+        db: Session,
+        pad_id: int,
+        guide_id: Optional[int] = None
+    ) -> Tuple[bool, Optional[str], Optional[Reservation]]:
+        from app.crud.crud_reservation import reservation
         pad = db.query(InkPad).filter(
             InkPad.id == pad_id,
             InkPad.is_active == True
         ).first()
 
         if not pad:
-            return False, "拓包不存在或已停用"
+            return False, "拓包不存在或已停用", None
 
+        active_reservation = None
         if pad.status == "已预约待领取":
-            return False, "该拓包已被预约，不可直接领出"
+            if guide_id:
+                active_reservation = reservation.get_active_reservation_by_pad_and_guide(
+                    db, pad_id=pad_id, guide_id=guide_id
+                )
+            if not active_reservation:
+                return False, "该拓包已被预约，不可直接领出", None
 
-        if pad.status != "待领出":
-            return False, f"拓包当前状态为「{pad.status}」，不可领用"
+        if pad.status not in ["待领出", "已预约待领取"]:
+            return False, f"拓包当前状态为「{pad.status}」，不可领用", None
 
         active_borrow = db.query(BorrowRecord).filter(
             BorrowRecord.pad_id == pad_id,
@@ -52,9 +64,9 @@ class CRUDBorrow:
         ).first()
 
         if active_borrow:
-            return False, "该拓包已有未完成的领用记录，不可重复分配"
+            return False, "该拓包已有未完成的领用记录，不可重复分配", None
 
-        return True, None
+        return True, None, active_reservation
 
     def check_guide_exists(self, db: Session, guide_id: int) -> Optional[Guide]:
         return db.query(Guide).filter(Guide.id == guide_id).first()
@@ -69,7 +81,12 @@ class CRUDBorrow:
         return record
 
     def create_borrow(self, db: Session, obj_in: BorrowCreate) -> BorrowRecord:
-        can_borrow, error_msg = self.check_pad_borrowable(db, obj_in.pad_id)
+        from app.crud.crud_reservation import reservation
+        reservation.release_expired_reservations(db)
+
+        can_borrow, error_msg, active_reservation = self.check_pad_borrowable(
+            db, obj_in.pad_id, guide_id=obj_in.guide_id
+        )
         if not can_borrow:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -83,13 +100,31 @@ class CRUDBorrow:
                 detail="讲解员不存在"
             )
 
-        if obj_in.expected_return_time <= datetime.utcnow():
+        now = datetime.utcnow()
+        if obj_in.expected_return_time <= now:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="预计归还时间必须晚于当前时间"
             )
 
         borrow_data = obj_in.model_dump()
+        reservation_id = None
+
+        if active_reservation:
+            if now > active_reservation.expire_time:
+                active_reservation.status = "超时释放"
+                active_reservation.cancel_time = now
+                active_reservation.cancel_reason = "预约超时未领取，自动释放"
+                db.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="预约已超时，拓包已自动释放"
+                )
+            reservation_id = active_reservation.id
+            active_reservation.status = "已领取"
+            active_reservation.pickup_time = now
+
+        borrow_data["reservation_id"] = reservation_id
         db_borrow = BorrowRecord(**borrow_data)
         db.add(db_borrow)
 
@@ -99,6 +134,8 @@ class CRUDBorrow:
         db.commit()
         db.refresh(db_borrow)
         db.refresh(pad)
+        if active_reservation:
+            db.refresh(active_reservation)
         return db_borrow
 
     def return_pad(self, db: Session, record_id: int, obj_in: BorrowReturn) -> BorrowRecord:

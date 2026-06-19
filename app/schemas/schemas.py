@@ -432,3 +432,47 @@ class ReservationStatisticsResponse(BaseModel):
     conversion_rate: ReservationConversionRate
     timeout_stats: ReservationTimeoutStats
     theme_heat: List[ThemeReservationHeat]
+
+
+class ReservationSummaryStats(BaseModel):
+    total_reservations: int
+    active_reservations: int
+    picked_up: int
+    cancelled: int
+    timeout_releases: int
+    expiring_soon: int
+
+
+class ExpiringReservationItem(BaseModel):
+    reservation_id: int
+    pad_id: Optional[int]
+    pad_number: str
+    guide_id: int
+    guide_name: str
+    theme_name: str
+    reserve_time: datetime
+    expire_time: datetime
+    minutes_remaining: int
+
+
+class ReservationAlert(BaseModel):
+    alert_type: str
+    message: str
+    reservation_id: int
+    pad_number: str
+    guide_name: str
+    expire_time: datetime
+
+
+class BatchConfigResponse(BaseModel):
+    updated_count: int
+    total_matching: int
+
+
+class ReservationConfigSummary(BaseModel):
+    total_pads: int
+    reservation_enabled_count: int
+    reservation_disabled_count: int
+    min_reserve_minutes: int
+    max_reserve_minutes: int
+    avg_reserve_minutes: float

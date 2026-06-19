@@ -1,6 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
-from typing import List
+from typing import List, Optional
 
 from app.core.database import get_db
 from app.core.security import get_current_user
@@ -186,3 +186,41 @@ def cancel_reservation(
     示例请求: POST /field/reservations/1/cancel?reason=临时有事
     """
     return reservation.cancel_reservation(db, reservation_id=reservation_id, reason=reason)
+
+
+@router.get("/reservations/{reservation_id}", response_model=ReservationResponse)
+def get_reservation(
+    reservation_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    查询单个预约详情。
+
+    包含预约状态、预约时间、过期时间、领取/取消信息，以及关联的拓包、讲解员、主题、柜位详情。
+    查询时会自动触发过期检查，超时预约会被自动释放。
+    """
+    reservation_record = reservation.get_reservation(db, reservation_id=reservation_id)
+    if not reservation_record:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="预约记录不存在"
+        )
+    return reservation_record
+
+
+@router.get("/guides/{guide_id}/reservations", response_model=List[ReservationResponse])
+def get_guide_reservations(
+    guide_id: int,
+    skip: int = 0,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    查询指定讲解员的预约历史。
+
+    返回该讲解员所有预约记录（按预约时间倒序），包含待领取、已领取、已取消、超时释放等全部状态。
+    查询时会自动触发过期检查。
+    """
+    return reservation.get_guide_reservations(db, guide_id=guide_id, skip=skip, limit=limit)

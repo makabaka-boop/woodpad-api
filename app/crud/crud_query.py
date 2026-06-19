@@ -3,13 +3,15 @@ from datetime import datetime, timedelta
 from typing import List, Dict, Any
 from sqlalchemy import and_, func, case
 
-from app.models.models import BorrowRecord, InkPad, WoodTheme, Cabinet, Guide, InkBatch
+from app.models.models import BorrowRecord, InkPad, WoodTheme, Cabinet, Guide, InkBatch, Reservation
 from app.schemas.schemas import (
     QueryFilter, StatisticsResponse, HighLossTheme,
-    PendingCleanItem, DurationDistribution, AlertResponse
+    PendingCleanItem, DurationDistribution, AlertResponse,
+    ExpiringReservationItem
 )
 from app.core.config import settings
 from app.crud.crud_borrow import borrow
+from app.crud.crud_reservation import reservation
 
 
 class CRUDQuery:
@@ -135,6 +137,32 @@ class CRUDQuery:
             duration_distribution=self.get_duration_distribution(db)
         )
 
+    def get_expiring_reservations(
+        self,
+        db: Session,
+        within_minutes: int = 15
+    ) -> List[ExpiringReservationItem]:
+        expiring = reservation.get_expiring_soon(db, within_minutes=within_minutes)
+        now = datetime.utcnow()
+        items = []
+        for r in expiring:
+            minutes_remaining = max(0, int((r.expire_time - now).total_seconds() / 60))
+            pad_number = r.pad.pad_number if r.pad else ""
+            guide_name = r.guide.name if r.guide else ""
+            theme_name = r.theme.name if r.theme else ""
+            items.append(ExpiringReservationItem(
+                reservation_id=r.id,
+                pad_id=r.pad_id,
+                pad_number=pad_number,
+                guide_id=r.guide_id,
+                guide_name=guide_name,
+                theme_name=theme_name,
+                reserve_time=r.reserve_time,
+                expire_time=r.expire_time,
+                minutes_remaining=minutes_remaining
+            ))
+        return items
+
     def get_alerts(self, db: Session) -> List[AlertResponse]:
         alerts = []
 
@@ -214,6 +242,44 @@ class CRUDQuery:
                 level="warning"
             ))
 
+        expiring_items = self.get_expiring_reservations(db, within_minutes=15)
+        for item in expiring_items:
+            alerts.append(AlertResponse(
+                alert_type="预约即将过期",
+                message=f"拓包「{item.pad_number}」预约将在{item.minutes_remaining}分钟后过期，预约人：{item.guide_name}",
+                details={
+                    "reservation_id": item.reservation_id,
+                    "pad_id": item.pad_id,
+                    "pad_number": item.pad_number,
+                    "guide_id": item.guide_id,
+                    "guide_name": item.guide_name,
+                    "theme_name": item.theme_name,
+                    "expire_time": item.expire_time.isoformat(),
+                    "minutes_remaining": item.minutes_remaining
+                },
+                level="warning" if item.minutes_remaining > 5 else "error"
+            ))
+
+        just_expired = reservation.get_expired_unclaimed(db)
+        now = datetime.utcnow()
+        for r in just_expired[:10]:
+            if r.cancel_time and (now - r.cancel_time).total_seconds() < 3600:
+                pad_number = r.pad.pad_number if r.pad else ""
+                guide_name = r.guide.name if r.guide else ""
+                alerts.append(AlertResponse(
+                    alert_type="预约超时释放",
+                    message=f"拓包「{pad_number}」预约已超时自动释放，原预约人：{guide_name}",
+                    details={
+                        "reservation_id": r.id,
+                        "pad_id": r.pad_id,
+                        "pad_number": pad_number,
+                        "guide_id": r.guide_id,
+                        "guide_name": guide_name,
+                        "cancel_time": r.cancel_time.isoformat() if r.cancel_time else None
+                    },
+                    level="info"
+                ))
+
         return alerts
 
     def get_pad_history(self, db: Session, pad_id: int, skip: int = 0, limit: int = 50) -> List[BorrowRecord]:
@@ -237,9 +303,15 @@ class CRUDQuery:
         return records
 
     def get_summary(self, db: Session) -> Dict[str, Any]:
+        reservation.release_expired_reservations(db)
+
         total_pads = db.query(InkPad).filter(InkPad.is_active == True).count()
         available_pads = db.query(InkPad).filter(
             InkPad.status == "待领出",
+            InkPad.is_active == True
+        ).count()
+        reserved_pads = db.query(InkPad).filter(
+            InkPad.status == "已预约待领取",
             InkPad.is_active == True
         ).count()
         in_use_pads = db.query(InkPad).filter(
@@ -266,9 +338,12 @@ class CRUDQuery:
 
         total_loss = db.query(func.sum(InkPad.loss_count)).scalar() or 0
 
+        reservation_stats = reservation.get_reservation_statistics_extended(db)
+
         return {
             "total_pads": total_pads,
             "available_pads": available_pads,
+            "reserved_pads": reserved_pads,
             "in_use_pads": in_use_pads,
             "suspended_pads": suspended_pads,
             "total_records": total_records,
@@ -276,7 +351,8 @@ class CRUDQuery:
             "today_borrows": today_borrows,
             "today_returns": today_returns,
             "total_loss_count": total_loss,
-            "alert_count": len(self.get_alerts(db))
+            "alert_count": len(self.get_alerts(db)),
+            "reservation_stats": reservation_stats
         }
 
 
