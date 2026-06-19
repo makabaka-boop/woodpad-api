@@ -1,15 +1,19 @@
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 from fastapi import HTTPException, status
 from sqlalchemy import and_, func, select
+import json
 
-from app.models.models import Reservation, InkPad, Guide, WoodTheme, Cabinet, BorrowRecord
+from app.models.models import Reservation, InkPad, Guide, WoodTheme, Cabinet, BorrowRecord, SystemConfig
 from app.schemas.schemas import (
     ReservationCreate, ReservationConfigUpdate, ReservationFilter,
-    CANCEL_TRIGGER_STATUSES
+    CANCEL_TRIGGER_STATUSES, GlobalReservationConfig,
+    UpcomingExpiringItem, ExpiredUnclaimedItem
 )
 from app.core.config import settings
+
+RESERVATION_GLOBAL_CONFIG_KEY = "reservation_global_config"
 
 
 class CRUDReservation:
@@ -93,10 +97,20 @@ class CRUDReservation:
                 detail="必须指定拓包ID、木版主题或柜位中的至少一项"
             )
 
+        global_config = self.get_global_config(db)
+        if not global_config.get("reservation_enabled", True):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="系统当前未开启预约功能"
+            )
+
         guide = self._validate_guide(db, obj_in.guide_id)
         pad = self._find_available_pad(db, obj_in.theme_id, obj_in.cabinet_id, obj_in.pad_id)
 
-        max_minutes = pad.max_reserve_minutes or settings.DEFAULT_MAX_RESERVE_MINUTES
+        if pad.max_reserve_minutes is not None:
+            max_minutes = pad.max_reserve_minutes
+        else:
+            max_minutes = global_config.get("max_reserve_minutes", settings.DEFAULT_MAX_RESERVE_MINUTES)
         now = datetime.utcnow()
         expire_time = now + timedelta(minutes=max_minutes)
 
@@ -139,17 +153,25 @@ class CRUDReservation:
 
         now = datetime.utcnow()
         if now > reservation.expire_time:
-            reservation.status = "超时释放"
-            reservation.cancel_time = now
-            reservation.cancel_reason = "预约超时未领取，自动释放"
-            if reservation.pad:
-                reservation.pad.status = "待领出"
-            db.commit()
-            db.refresh(reservation)
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="预约已超时，拓包已自动释放"
-            )
+            global_config = self.get_global_config(db)
+            auto_release_enabled = global_config.get("auto_release_enabled", True)
+            if auto_release_enabled:
+                reservation.status = "超时释放"
+                reservation.cancel_time = now
+                reservation.cancel_reason = "预约超时未领取，自动释放"
+                if reservation.pad:
+                    reservation.pad.status = "待领出"
+                db.commit()
+                db.refresh(reservation)
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="预约已超时，拓包已自动释放"
+                )
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="预约已超时，请联系管理员处理"
+                )
 
         pad = db.query(InkPad).filter(InkPad.id == reservation.pad_id).first()
         if not pad or pad.status != "已预约待领取":
@@ -212,7 +234,13 @@ class CRUDReservation:
         db.refresh(reservation)
         return reservation
 
-    def release_expired_reservations(self, db: Session) -> List[Reservation]:
+    def release_expired_reservations(self, db: Session, force: bool = False) -> List[Reservation]:
+        global_config = self.get_global_config(db)
+        auto_release_enabled = global_config.get("auto_release_enabled", True)
+
+        if not force and not auto_release_enabled:
+            return []
+
         now = datetime.utcnow()
         expired = db.query(Reservation).filter(
             Reservation.status == "已预约待领取",
@@ -229,7 +257,8 @@ class CRUDReservation:
                 if pad and pad.status == "已预约待领取":
                     pad.status = "待领出"
 
-        db.commit()
+        if expired:
+            db.commit()
         return expired
 
     def check_pad_status_conflict(self, db: Session, pad_id: int, new_status: str) -> List[Reservation]:
@@ -253,6 +282,7 @@ class CRUDReservation:
         return reservations
 
     def get_reservation(self, db: Session, reservation_id: int) -> Optional[Reservation]:
+        self.release_expired_reservations(db)
         return db.query(Reservation).filter(Reservation.id == reservation_id).first()
 
     def get_reservations(
@@ -294,10 +324,11 @@ class CRUDReservation:
                 detail="拓包不存在"
             )
 
-        if config_in.reservation_enabled is not None:
-            pad.reservation_enabled = config_in.reservation_enabled
-        if config_in.max_reserve_minutes is not None:
-            pad.max_reserve_minutes = config_in.max_reserve_minutes
+        update_data = config_in.model_dump(exclude_unset=True)
+        if "reservation_enabled" in update_data:
+            pad.reservation_enabled = update_data["reservation_enabled"]
+        if "max_reserve_minutes" in update_data:
+            pad.max_reserve_minutes = update_data["max_reserve_minutes"]
 
         db.commit()
         db.refresh(pad)
@@ -352,6 +383,166 @@ class CRUDReservation:
             }
             for r in results
         ]
+
+    def get_global_config(self, db: Session) -> Dict[str, Any]:
+        config_record = db.query(SystemConfig).filter(
+            SystemConfig.config_key == RESERVATION_GLOBAL_CONFIG_KEY
+        ).first()
+
+        default_config = {
+            "reservation_enabled": settings.DEFAULT_RESERVATION_ENABLED,
+            "max_reserve_minutes": settings.DEFAULT_MAX_RESERVE_MINUTES,
+            "upcoming_reminder_minutes": 10,
+            "auto_release_enabled": True,
+            "updated_at": datetime.utcnow()
+        }
+
+        if not config_record:
+            return default_config
+
+        try:
+            saved_config = json.loads(config_record.config_value)
+            default_config.update(saved_config)
+            default_config["updated_at"] = config_record.updated_at
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+        return default_config
+
+    def update_global_config(self, db: Session, config_in: GlobalReservationConfig) -> Dict[str, Any]:
+        config_record = db.query(SystemConfig).filter(
+            SystemConfig.config_key == RESERVATION_GLOBAL_CONFIG_KEY
+        ).first()
+
+        config_value = json.dumps({
+            "reservation_enabled": config_in.reservation_enabled,
+            "max_reserve_minutes": config_in.max_reserve_minutes,
+            "upcoming_reminder_minutes": config_in.upcoming_reminder_minutes,
+            "auto_release_enabled": config_in.auto_release_enabled
+        })
+
+        if config_record:
+            config_record.config_value = config_value
+            config_record.description = "全局预约配置"
+        else:
+            config_record = SystemConfig(
+                config_key=RESERVATION_GLOBAL_CONFIG_KEY,
+                config_value=config_value,
+                description="全局预约配置"
+            )
+            db.add(config_record)
+
+        db.commit()
+        db.refresh(config_record)
+
+        result = config_in.model_dump()
+        result["updated_at"] = config_record.updated_at
+        return result
+
+    def get_upcoming_expiring(
+        self,
+        db: Session,
+        within_minutes: Optional[int] = None
+    ) -> List[UpcomingExpiringItem]:
+        global_config = self.get_global_config(db)
+        reminder_minutes = within_minutes or global_config.get("upcoming_reminder_minutes", 10)
+
+        self.release_expired_reservations(db)
+
+        now = datetime.utcnow()
+        upcoming_threshold = now + timedelta(minutes=reminder_minutes)
+
+        reservations = db.query(Reservation).filter(
+            Reservation.status == "已预约待领取",
+            Reservation.expire_time > now,
+            Reservation.expire_time <= upcoming_threshold
+        ).order_by(Reservation.expire_time.asc()).all()
+
+        items = []
+        for r in reservations:
+            remaining = (r.expire_time - now).total_seconds() / 60
+            items.append(UpcomingExpiringItem(
+                reservation_id=r.id,
+                pad_id=r.pad_id or 0,
+                pad_number=r.pad.pad_number if r.pad else "",
+                guide_id=r.guide_id,
+                guide_name=r.guide.name if r.guide else "",
+                theme_name=r.theme.name if r.theme else "",
+                cabinet_location=r.cabinet.location if r.cabinet else "",
+                reserve_time=r.reserve_time,
+                expire_time=r.expire_time,
+                remaining_minutes=max(0, int(remaining))
+            ))
+        return items
+
+    def get_expired_unclaimed(self, db: Session) -> List[ExpiredUnclaimedItem]:
+        self.release_expired_reservations(db)
+
+        now = datetime.utcnow()
+        recently_expired = db.query(Reservation).filter(
+            Reservation.status == "超时释放"
+        ).order_by(Reservation.expire_time.desc()).limit(50).all()
+
+        items = []
+        for r in recently_expired:
+            expired_minutes = (now - r.expire_time).total_seconds() / 60
+            items.append(ExpiredUnclaimedItem(
+                reservation_id=r.id,
+                pad_id=r.pad_id or 0,
+                pad_number=r.pad.pad_number if r.pad else "",
+                guide_id=r.guide_id,
+                guide_name=r.guide.name if r.guide else "",
+                theme_name=r.theme.name if r.theme else "",
+                cabinet_location=r.cabinet.location if r.cabinet else "",
+                reserve_time=r.reserve_time,
+                expire_time=r.expire_time,
+                expired_minutes=int(expired_minutes)
+            ))
+        return items
+
+    def get_guide_active_reservations(
+        self,
+        db: Session,
+        guide_id: int,
+        skip: int = 0,
+        limit: int = 100
+    ) -> List[Reservation]:
+        self.release_expired_reservations(db)
+        return db.query(Reservation).filter(
+            Reservation.guide_id == guide_id,
+            Reservation.status == "已预约待领取"
+        ).order_by(Reservation.reserve_time.desc()).offset(skip).limit(limit).all()
+
+    def get_guide_reservation_history(
+        self,
+        db: Session,
+        guide_id: int,
+        skip: int = 0,
+        limit: int = 100
+    ) -> List[Reservation]:
+        self.release_expired_reservations(db)
+        return db.query(Reservation).filter(
+            Reservation.guide_id == guide_id
+        ).order_by(Reservation.reserve_time.desc()).offset(skip).limit(limit).all()
+
+    def init_default_global_config(self, db: Session) -> None:
+        existing = db.query(SystemConfig).filter(
+            SystemConfig.config_key == RESERVATION_GLOBAL_CONFIG_KEY
+        ).first()
+        if not existing:
+            config_value = json.dumps({
+                "reservation_enabled": settings.DEFAULT_RESERVATION_ENABLED,
+                "max_reserve_minutes": settings.DEFAULT_MAX_RESERVE_MINUTES,
+                "upcoming_reminder_minutes": 10,
+                "auto_release_enabled": True
+            })
+            db_config = SystemConfig(
+                config_key=RESERVATION_GLOBAL_CONFIG_KEY,
+                config_value=config_value,
+                description="全局预约配置"
+            )
+            db.add(db_config)
+            db.commit()
 
 
 reservation = CRUDReservation()

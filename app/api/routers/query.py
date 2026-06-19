@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 from typing import List, Optional, Dict, Any
 from datetime import datetime
+from app.schemas.schemas import UpcomingExpiringItem, ExpiredUnclaimedItem
 
 from app.core.database import get_db
 from app.core.security import get_current_user
@@ -247,3 +248,56 @@ def get_reservation_statistics(
         timeout_stats=ReservationTimeoutStats(**timeout_data),
         theme_heat=[ThemeReservationHeat(**t) for t in theme_heat_data]
     )
+
+
+@router.get("/reservation-config", response_model=Dict[str, Any])
+def get_reservation_config(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    获取预约全局配置（供现场端使用）。
+    """
+    return reservation.get_global_config(db)
+
+
+@router.get("/reservations/upcoming", response_model=List[UpcomingExpiringItem])
+def query_upcoming_expiring(
+    within_minutes: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    查询即将过期的预约列表（查询统计模块视图）。
+    """
+    return reservation.get_upcoming_expiring(db, within_minutes=within_minutes)
+
+
+@router.get("/reservations/expired", response_model=List[ExpiredUnclaimedItem])
+def query_expired_unclaimed(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    查询已过期未领取的预约列表（查询统计模块视图）。
+    """
+    return reservation.get_expired_unclaimed(db)
+
+
+@router.get("/reservations/{reservation_id}", response_model=ReservationResponse)
+def get_reservation_detail(
+    reservation_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    查询单个预约详情。
+    """
+    from fastapi import HTTPException, status
+    res = reservation.get_reservation(db, reservation_id=reservation_id)
+    if not res:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="预约记录不存在"
+        )
+    return res

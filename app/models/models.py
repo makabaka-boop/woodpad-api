@@ -74,7 +74,7 @@ class InkPad(Base):
     loss_count = Column(Integer, default=0)
     remark = Column(Text, nullable=True)
     reservation_enabled = Column(Boolean, default=True)
-    max_reserve_minutes = Column(Integer, default=60)
+    max_reserve_minutes = Column(Integer, nullable=True, default=None)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -134,3 +134,14 @@ class Reservation(Base):
     guide = relationship("Guide")
     theme = relationship("WoodTheme")
     cabinet = relationship("Cabinet")
+
+
+class SystemConfig(Base):
+    __tablename__ = "system_configs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    config_key = Column(String(50), unique=True, index=True, nullable=False)
+    config_value = Column(Text, nullable=False)
+    description = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

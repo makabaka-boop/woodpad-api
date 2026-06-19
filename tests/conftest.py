@@ -12,7 +12,9 @@ from main import app
 from app.core.config import settings
 from app.core.database import Base, get_db
 from app.core.security import get_password_hash
-from app.models.models import User, WoodTheme, Cabinet, Guide, InkBatch, InkPad, Reservation
+from app.models.models import User, WoodTheme, Cabinet, Guide, InkBatch, InkPad, Reservation, SystemConfig
+from app.crud.crud_reservation import reservation as reservation_crud
+import json
 
 
 @pytest.fixture(scope="function")
@@ -94,6 +96,23 @@ def db_session(db_engine):
     db.add(pad2)
 
     db.commit()
+
+    config_key = "reservation_global_config"
+    existing_config = db.query(SystemConfig).filter(SystemConfig.config_key == config_key).first()
+    if not existing_config:
+        default_config = json.dumps({
+            "reservation_enabled": True,
+            "max_reserve_minutes": 60,
+            "upcoming_reminder_minutes": 10,
+            "auto_release_enabled": True
+        })
+        db_config = SystemConfig(
+            config_key=config_key,
+            config_value=default_config,
+            description="全局预约配置"
+        )
+        db.add(db_config)
+        db.commit()
 
     def override_get_db():
         yield db

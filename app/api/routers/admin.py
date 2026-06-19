@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from typing import List
+from typing import List, Dict, Any
 
 from app.core.database import get_db
 from app.core.security import get_current_active_user
@@ -13,7 +13,8 @@ from app.schemas.schemas import (
     GuideCreate, GuideUpdate, GuideResponse,
     InkBatchCreate, InkBatchUpdate, InkBatchResponse,
     InkPadCreate, InkPadUpdate, InkPadResponse,
-    ReservationConfigUpdate
+    ReservationConfigUpdate, GlobalReservationConfig,
+    GlobalReservationConfigResponse
 )
 
 router = APIRouter(prefix="/admin", tags=["管理员维护"])
@@ -338,3 +339,42 @@ def update_reservation_config(
     示例响应包含拓包完整信息，其中 `reservation_enabled` 和 `max_reserve_minutes` 字段反映最新配置。
     """
     return reservation.update_pad_reservation_config(db, pad_id=pad_id, config_in=config_in)
+
+
+@router.get("/reservation-global-config", response_model=Dict[str, Any])
+def get_reservation_global_config(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user)
+):
+    """
+    获取全局预约配置。
+    """
+    return reservation.get_global_config(db)
+
+
+@router.put("/reservation-global-config", response_model=Dict[str, Any])
+def update_reservation_global_config(
+    config_in: GlobalReservationConfig,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user)
+):
+    """
+    更新全局预约配置。
+
+    可配置项：
+    - **reservation_enabled**: 全局是否开启预约功能
+    - **max_reserve_minutes**: 默认最大预约时长（分钟，1~1440）
+    - **upcoming_reminder_minutes**: 即将过期提醒提前时间（分钟，1~60）
+    - **auto_release_enabled**: 是否开启超时自动释放
+
+    示例请求：
+    ```json
+    {
+      "reservation_enabled": true,
+      "max_reserve_minutes": 60,
+      "upcoming_reminder_minutes": 15,
+      "auto_release_enabled": true
+    }
+    ```
+    """
+    return reservation.update_global_config(db, config_in=config_in)

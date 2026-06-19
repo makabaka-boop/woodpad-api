@@ -135,7 +135,7 @@ class InkPadBase(BaseModel):
     ink_batch_id: int
     remark: Optional[str] = None
     reservation_enabled: Optional[bool] = True
-    max_reserve_minutes: Optional[int] = 60
+    max_reserve_minutes: Optional[int] = None
 
 
 class InkPadCreate(InkPadBase):
@@ -167,7 +167,7 @@ class InkPadResponse(InkPadBase):
     is_active: bool
     loss_count: int
     reservation_enabled: bool
-    max_reserve_minutes: int
+    max_reserve_minutes: Optional[int] = None
     created_at: datetime
     updated_at: datetime
     theme: WoodThemeResponse
@@ -432,3 +432,47 @@ class ReservationStatisticsResponse(BaseModel):
     conversion_rate: ReservationConversionRate
     timeout_stats: ReservationTimeoutStats
     theme_heat: List[ThemeReservationHeat]
+
+
+class ReservationCancel(BaseModel):
+    reason: Optional[str] = None
+
+
+class UpcomingExpiringItem(BaseModel):
+    reservation_id: int
+    pad_id: int
+    pad_number: str
+    guide_id: int
+    guide_name: str
+    theme_name: str
+    cabinet_location: str
+    reserve_time: datetime
+    expire_time: datetime
+    remaining_minutes: int
+
+
+class ExpiredUnclaimedItem(BaseModel):
+    reservation_id: int
+    pad_id: int
+    pad_number: str
+    guide_id: int
+    guide_name: str
+    theme_name: str
+    cabinet_location: str
+    reserve_time: datetime
+    expire_time: datetime
+    expired_minutes: int
+
+
+class GlobalReservationConfig(BaseModel):
+    reservation_enabled: bool = True
+    max_reserve_minutes: int = Field(60, ge=1, le=1440)
+    upcoming_reminder_minutes: int = Field(10, ge=1, le=60)
+    auto_release_enabled: bool = True
+
+
+class GlobalReservationConfigResponse(GlobalReservationConfig):
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
