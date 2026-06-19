@@ -13,7 +13,8 @@ from app.schemas.schemas import (
     StatisticsResponse, AlertResponse,
     ReservationFilter, ReservationResponse,
     ReservationStatisticsResponse, ReservationConversionRate,
-    ReservationTimeoutStats, ThemeReservationHeat
+    ReservationTimeoutStats, ThemeReservationHeat,
+    ExpiringReservationItem
 )
 
 router = APIRouter(prefix="/query", tags=["查询统计"])
@@ -247,3 +248,33 @@ def get_reservation_statistics(
         timeout_stats=ReservationTimeoutStats(**timeout_data),
         theme_heat=[ThemeReservationHeat(**t) for t in theme_heat_data]
     )
+
+
+@router.get("/reservations/expiring-soon", response_model=List[ExpiringReservationItem])
+def get_expiring_reservations(
+    within_minutes: int = 15,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    查询即将过期的预约列表。
+
+    - **within_minutes**: 查询多少分钟内即将过期的预约（默认15分钟）
+    - 返回结果按过期时间升序排列，包含剩余分钟数等预警信息
+    - 查询时会自动释放已超时的预约
+    """
+    return query.get_expiring_reservations(db, within_minutes=within_minutes)
+
+
+@router.get("/reservations/expired", response_model=List[ReservationResponse])
+def get_expired_reservations(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    查询已超时未领取而被自动释放的预约列表（最近50条）。
+
+    用于查看超时释放历史，分析预约未领取原因。
+    查询时会自动触发过期检查。
+    """
+    return reservation.get_expired_unclaimed(db)

@@ -87,6 +87,8 @@ class CRUDReservation:
         return pad
 
     def create_reservation(self, db: Session, obj_in: ReservationCreate) -> Reservation:
+        self.release_expired_reservations(db)
+
         if not obj_in.pad_id and not obj_in.theme_id and not obj_in.cabinet_id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -124,6 +126,8 @@ class CRUDReservation:
         reservation_id: int,
         expected_return_time: datetime
     ) -> BorrowRecord:
+        self.release_expired_reservations(db)
+
         reservation = db.query(Reservation).filter(Reservation.id == reservation_id).first()
         if not reservation:
             raise HTTPException(
@@ -138,18 +142,6 @@ class CRUDReservation:
             )
 
         now = datetime.utcnow()
-        if now > reservation.expire_time:
-            reservation.status = "超时释放"
-            reservation.cancel_time = now
-            reservation.cancel_reason = "预约超时未领取，自动释放"
-            if reservation.pad:
-                reservation.pad.status = "待领出"
-            db.commit()
-            db.refresh(reservation)
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="预约已超时，拓包已自动释放"
-            )
 
         pad = db.query(InkPad).filter(InkPad.id == reservation.pad_id).first()
         if not pad or pad.status != "已预约待领取":
@@ -186,6 +178,8 @@ class CRUDReservation:
         return borrow_record
 
     def cancel_reservation(self, db: Session, reservation_id: int, reason: Optional[str] = None) -> Reservation:
+        self.release_expired_reservations(db)
+
         reservation = db.query(Reservation).filter(Reservation.id == reservation_id).first()
         if not reservation:
             raise HTTPException(
@@ -253,6 +247,7 @@ class CRUDReservation:
         return reservations
 
     def get_reservation(self, db: Session, reservation_id: int) -> Optional[Reservation]:
+        self.release_expired_reservations(db)
         return db.query(Reservation).filter(Reservation.id == reservation_id).first()
 
     def get_reservations(
@@ -304,6 +299,7 @@ class CRUDReservation:
         return pad
 
     def get_conversion_rate(self, db: Session) -> dict:
+        self.release_expired_reservations(db)
         total = db.query(Reservation).count()
         if total == 0:
             return {
@@ -323,6 +319,7 @@ class CRUDReservation:
         }
 
     def get_timeout_stats(self, db: Session) -> dict:
+        self.release_expired_reservations(db)
         total_timeout = db.query(Reservation).filter(
             Reservation.status == "超时释放"
         ).count()
@@ -332,6 +329,7 @@ class CRUDReservation:
         }
 
     def get_theme_heat(self, db: Session) -> List[dict]:
+        self.release_expired_reservations(db)
         results = db.query(
             WoodTheme.id,
             WoodTheme.name,
@@ -352,6 +350,139 @@ class CRUDReservation:
             }
             for r in results
         ]
+
+    def get_expiring_soon(
+        self,
+        db: Session,
+        within_minutes: int = 15
+    ) -> List[Reservation]:
+        self.release_expired_reservations(db)
+        now = datetime.utcnow()
+        threshold = now + timedelta(minutes=within_minutes)
+        return db.query(Reservation).filter(
+            Reservation.status == "已预约待领取",
+            Reservation.expire_time >= now,
+            Reservation.expire_time <= threshold
+        ).order_by(Reservation.expire_time.asc()).all()
+
+    def get_expired_unclaimed(self, db: Session) -> List[Reservation]:
+        self.release_expired_reservations(db)
+        now = datetime.utcnow()
+        return db.query(Reservation).filter(
+            Reservation.status == "超时释放"
+        ).order_by(Reservation.cancel_time.desc()).limit(50).all()
+
+    def get_guide_reservations(
+        self,
+        db: Session,
+        guide_id: int,
+        skip: int = 0,
+        limit: int = 50
+    ) -> List[Reservation]:
+        self.release_expired_reservations(db)
+        return db.query(Reservation).filter(
+            Reservation.guide_id == guide_id
+        ).order_by(Reservation.reserve_time.desc()).offset(skip).limit(limit).all()
+
+    def get_active_reservation_by_pad_and_guide(
+        self,
+        db: Session,
+        pad_id: int,
+        guide_id: int
+    ) -> Optional[Reservation]:
+        self.release_expired_reservations(db)
+        return db.query(Reservation).filter(
+            Reservation.pad_id == pad_id,
+            Reservation.guide_id == guide_id,
+            Reservation.status == "已预约待领取"
+        ).first()
+
+    def get_reservation_statistics_extended(self, db: Session) -> dict:
+        self.release_expired_reservations(db)
+        now = datetime.utcnow()
+        total = db.query(Reservation).count()
+        active = db.query(Reservation).filter(
+            Reservation.status == "已预约待领取"
+        ).count()
+        picked_up = db.query(Reservation).filter(
+            Reservation.status == "已领取"
+        ).count()
+        cancelled = db.query(Reservation).filter(
+            Reservation.status == "已取消"
+        ).count()
+        timeout = db.query(Reservation).filter(
+            Reservation.status == "超时释放"
+        ).count()
+        expiring_soon = db.query(Reservation).filter(
+            Reservation.status == "已预约待领取",
+            Reservation.expire_time >= now,
+            Reservation.expire_time <= now + timedelta(minutes=15)
+        ).count()
+
+        return {
+            "total_reservations": total,
+            "active_reservations": active,
+            "picked_up": picked_up,
+            "cancelled": cancelled,
+            "timeout_releases": timeout,
+            "expiring_soon": expiring_soon
+        }
+
+    def batch_update_reservation_config(
+        self,
+        db: Session,
+        config_in: "ReservationConfigUpdate",
+        theme_id: Optional[int] = None,
+        cabinet_id: Optional[int] = None
+    ) -> dict:
+        query = db.query(InkPad).filter(InkPad.is_active == True)
+        if theme_id:
+            query = query.filter(InkPad.theme_id == theme_id)
+        if cabinet_id:
+            query = query.filter(InkPad.cabinet_id == cabinet_id)
+
+        pads = query.all()
+        updated_count = 0
+
+        for pad in pads:
+            updated = False
+            if config_in.reservation_enabled is not None and pad.reservation_enabled != config_in.reservation_enabled:
+                pad.reservation_enabled = config_in.reservation_enabled
+                updated = True
+            if config_in.max_reserve_minutes is not None and pad.max_reserve_minutes != config_in.max_reserve_minutes:
+                pad.max_reserve_minutes = config_in.max_reserve_minutes
+                updated = True
+            if updated:
+                updated_count += 1
+
+        db.commit()
+        return {
+            "updated_count": updated_count,
+            "total_matching": len(pads)
+        }
+
+    def get_reservation_config_summary(self, db: Session) -> dict:
+        total_pads = db.query(InkPad).filter(InkPad.is_active == True).count()
+        reservation_enabled_count = db.query(InkPad).filter(
+            InkPad.is_active == True,
+            InkPad.reservation_enabled == True
+        ).count()
+
+        from sqlalchemy import func
+        max_minutes_result = db.query(
+            func.min(InkPad.max_reserve_minutes),
+            func.max(InkPad.max_reserve_minutes),
+            func.avg(InkPad.max_reserve_minutes)
+        ).filter(InkPad.is_active == True).first()
+
+        return {
+            "total_pads": total_pads,
+            "reservation_enabled_count": reservation_enabled_count,
+            "reservation_disabled_count": total_pads - reservation_enabled_count,
+            "min_reserve_minutes": max_minutes_result[0] or 0,
+            "max_reserve_minutes": max_minutes_result[1] or 0,
+            "avg_reserve_minutes": round(max_minutes_result[2] or 0, 1)
+        }
 
 
 reservation = CRUDReservation()
