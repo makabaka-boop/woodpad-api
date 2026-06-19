@@ -39,6 +39,19 @@ class CRUDReservation:
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="拓包不存在或已停用"
                 )
+
+            if theme_id is not None and pad.theme_id != theme_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"指定的主题ID与拓包实际主题不匹配（该拓包主题ID为{pad.theme_id}）"
+                )
+
+            if cabinet_id is not None and pad.cabinet_id != cabinet_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"指定的柜位ID与拓包实际柜位不匹配（该拓包柜位ID为{pad.cabinet_id}）"
+                )
+
             if not pad.reservation_enabled:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -352,6 +365,42 @@ class CRUDReservation:
             }
             for r in results
         ]
+
+    def get_expiring_soon_reservations(self, db: Session, minutes: int = 10) -> List[Reservation]:
+        self.release_expired_reservations(db)
+        now = datetime.utcnow()
+        expire_threshold = now + timedelta(minutes=minutes)
+
+        return db.query(Reservation).filter(
+            Reservation.status == "已预约待领取",
+            Reservation.expire_time > now,
+            Reservation.expire_time <= expire_threshold
+        ).order_by(Reservation.expire_time.asc()).all()
+
+    def get_expired_uncollected_reservations(self, db: Session) -> List[Reservation]:
+        self.release_expired_reservations(db)
+        now = datetime.utcnow()
+
+        return db.query(Reservation).filter(
+            Reservation.status == "超时释放"
+        ).order_by(Reservation.cancel_time.desc()).all()
+
+    def get_guide_reservations(
+        self,
+        db: Session,
+        guide_id: int,
+        skip: int = 0,
+        limit: int = 50
+    ) -> List[Reservation]:
+        self.release_expired_reservations(db)
+
+        return db.query(Reservation).filter(
+            Reservation.guide_id == guide_id
+        ).order_by(Reservation.reserve_time.desc()).offset(skip).limit(limit).all()
+
+    def get_reservation_detail(self, db: Session, reservation_id: int) -> Optional[Reservation]:
+        self.release_expired_reservations(db)
+        return self.get_reservation(db, reservation_id=reservation_id)
 
 
 reservation = CRUDReservation()

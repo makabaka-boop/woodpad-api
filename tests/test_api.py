@@ -887,3 +887,254 @@ def test_reservation_timeout_release(client, auth_headers, test_data, db_session
     pad = db_session.query(InkPad).filter(InkPad.id == pad_id).first()
     db_session.refresh(pad)
     assert pad.status == "待领出"
+
+
+def test_get_reservation_detail(client, auth_headers, test_data):
+    pad_id = test_data["pad"].id
+    guide_id = test_data["guide"].id
+
+    res_resp = client.post(
+        f"{settings.API_V1_STR}/field/reservations",
+        headers=auth_headers,
+        json={"pad_id": pad_id, "guide_id": guide_id}
+    )
+    reservation_id = res_resp.json()["id"]
+
+    response = client.get(
+        f"{settings.API_V1_STR}/field/reservations/{reservation_id}",
+        headers=auth_headers
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["id"] == reservation_id
+    assert data["status"] == "已预约待领取"
+    assert data["pad_id"] == pad_id
+    assert data["guide_id"] == guide_id
+
+
+def test_get_nonexistent_reservation_detail(client, auth_headers):
+    response = client.get(
+        f"{settings.API_V1_STR}/field/reservations/99999",
+        headers=auth_headers
+    )
+    assert response.status_code == 404
+
+
+def test_get_guide_reservations(client, auth_headers, test_data):
+    guide_id = test_data["guide"].id
+    pad_id = test_data["pad"].id
+
+    client.post(
+        f"{settings.API_V1_STR}/field/reservations",
+        headers=auth_headers,
+        json={"pad_id": pad_id, "guide_id": guide_id}
+    )
+
+    response = client.get(
+        f"{settings.API_V1_STR}/field/reservations/guide/{guide_id}",
+        headers=auth_headers
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert len(data) >= 1
+    assert all(r["guide_id"] == guide_id for r in data)
+
+
+def test_get_expiring_soon_reservations(client, auth_headers, test_data, db_session):
+    from app.models.models import Reservation
+
+    pad_id = test_data["pad"].id
+    guide_id = test_data["guide"].id
+
+    res_resp = client.post(
+        f"{settings.API_V1_STR}/field/reservations",
+        headers=auth_headers,
+        json={"pad_id": pad_id, "guide_id": guide_id}
+    )
+    reservation_id = res_resp.json()["id"]
+
+    resv = db_session.query(Reservation).filter(Reservation.id == reservation_id).first()
+    resv.expire_time = datetime.utcnow() + timedelta(minutes=5)
+    db_session.commit()
+
+    response = client.get(
+        f"{settings.API_V1_STR}/query/reservations/expiring-soon",
+        headers=auth_headers,
+        params={"minutes": 10}
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert len(data) >= 1
+    assert any(r["id"] == reservation_id for r in data)
+
+
+def test_get_expired_reservations(client, auth_headers, test_data, db_session):
+    from app.models.models import Reservation
+
+    pad_id = test_data["pad"].id
+    guide_id = test_data["guide"].id
+
+    res_resp = client.post(
+        f"{settings.API_V1_STR}/field/reservations",
+        headers=auth_headers,
+        json={"pad_id": pad_id, "guide_id": guide_id}
+    )
+    reservation_id = res_resp.json()["id"]
+
+    resv = db_session.query(Reservation).filter(Reservation.id == reservation_id).first()
+    resv.expire_time = datetime.utcnow() - timedelta(minutes=5)
+    db_session.commit()
+
+    response = client.get(
+        f"{settings.API_V1_STR}/query/reservations/expired",
+        headers=auth_headers
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert len(data) >= 1
+    assert any(r["id"] == reservation_id for r in data)
+    assert any(r["status"] == "超时释放" for r in data)
+
+
+def test_alerts_include_reservation_warnings(client, auth_headers, test_data, db_session):
+    from app.models.models import Reservation
+
+    pad_id = test_data["pad"].id
+    guide_id = test_data["guide"].id
+
+    res_resp = client.post(
+        f"{settings.API_V1_STR}/field/reservations",
+        headers=auth_headers,
+        json={"pad_id": pad_id, "guide_id": guide_id}
+    )
+    reservation_id = res_resp.json()["id"]
+
+    resv = db_session.query(Reservation).filter(Reservation.id == reservation_id).first()
+    resv.expire_time = datetime.utcnow() + timedelta(minutes=5)
+    db_session.commit()
+
+    response = client.get(
+        f"{settings.API_V1_STR}/query/alerts",
+        headers=auth_headers
+    )
+    assert response.status_code == 200
+    data = response.json()
+    alert_types = [a["alert_type"] for a in data]
+    assert "预约即将过期" in alert_types
+
+
+def test_cancel_reservation_with_reason(client, auth_headers, test_data):
+    pad_id = test_data["pad"].id
+    guide_id = test_data["guide"].id
+
+    res_resp = client.post(
+        f"{settings.API_V1_STR}/field/reservations",
+        headers=auth_headers,
+        json={"pad_id": pad_id, "guide_id": guide_id}
+    )
+    reservation_id = res_resp.json()["id"]
+
+    response = client.post(
+        f"{settings.API_V1_STR}/field/reservations/{reservation_id}/cancel",
+        headers=auth_headers,
+        params={"reason": "讲解员临时有事取消"}
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "已取消"
+    assert data["cancel_reason"] == "讲解员临时有事取消"
+
+
+def test_admin_status_change_cancels_reservation(client, auth_headers, test_data, db_session):
+    from app.models.models import Reservation
+
+    pad_id = test_data["pad"].id
+    guide_id = test_data["guide"].id
+
+    res_resp = client.post(
+        f"{settings.API_V1_STR}/field/reservations",
+        headers=auth_headers,
+        json={"pad_id": pad_id, "guide_id": guide_id}
+    )
+    reservation_id = res_resp.json()["id"]
+
+    response = client.put(
+        f"{settings.API_V1_STR}/admin/pads/{pad_id}",
+        headers=auth_headers,
+        json={"status": "补墨中"}
+    )
+    assert response.status_code == 200
+
+    db_session.expire_all()
+    resv = db_session.query(Reservation).filter(Reservation.id == reservation_id).first()
+    assert resv.status == "已取消"
+    assert "管理员将拓包状态修改为" in resv.cancel_reason
+
+
+def test_reservation_pad_theme_mismatch_error(client, auth_headers, test_data):
+    pad_id = test_data["pad"].id
+    guide_id = test_data["guide"].id
+    wrong_theme_id = 99999
+
+    response = client.post(
+        f"{settings.API_V1_STR}/field/reservations",
+        headers=auth_headers,
+        json={"pad_id": pad_id, "guide_id": guide_id, "theme_id": wrong_theme_id}
+    )
+    assert response.status_code == 400
+    assert "不匹配" in response.json()["detail"]
+
+
+def test_reservation_pad_cabinet_mismatch_error(client, auth_headers, test_data):
+    pad_id = test_data["pad"].id
+    guide_id = test_data["guide"].id
+    wrong_cabinet_id = 99999
+
+    response = client.post(
+        f"{settings.API_V1_STR}/field/reservations",
+        headers=auth_headers,
+        json={"pad_id": pad_id, "guide_id": guide_id, "cabinet_id": wrong_cabinet_id}
+    )
+    assert response.status_code == 400
+    assert "不匹配" in response.json()["detail"]
+
+
+def test_borrow_attempt_releases_expired_reservation(client, auth_headers, test_data, db_session):
+    from app.models.models import Reservation, BorrowRecord
+
+    pad_id = test_data["pad"].id
+    guide_id = test_data["guide"].id
+
+    res_resp = client.post(
+        f"{settings.API_V1_STR}/field/reservations",
+        headers=auth_headers,
+        json={"pad_id": pad_id, "guide_id": guide_id}
+    )
+    reservation_id = res_resp.json()["id"]
+
+    resv = db_session.query(Reservation).filter(Reservation.id == reservation_id).first()
+    resv.expire_time = datetime.utcnow() - timedelta(minutes=5)
+    db_session.commit()
+
+    pad = db_session.query(InkPad).filter(InkPad.id == pad_id).first()
+    assert pad.status == "已预约待领取"
+
+    response = client.post(
+        f"{settings.API_V1_STR}/field/borrow",
+        headers=auth_headers,
+        json={
+            "pad_id": pad_id,
+            "guide_id": guide_id,
+            "expected_return_time": (datetime.utcnow() + timedelta(hours=2)).isoformat()
+        }
+    )
+    assert response.status_code == 201
+
+    db_session.refresh(resv)
+    assert resv.status == "超时释放"
+
+    db_session.refresh(pad)
+    assert pad.status == "使用中"
+
+    borrow = db_session.query(BorrowRecord).filter(BorrowRecord.pad_id == pad_id).order_by(BorrowRecord.id.desc()).first()
+    assert borrow is not None
