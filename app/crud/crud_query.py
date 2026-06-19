@@ -10,10 +10,12 @@ from app.schemas.schemas import (
 )
 from app.core.config import settings
 from app.crud.crud_borrow import borrow
+from app.crud.crud_reservation import reservation as reservation_crud
 
 
 class CRUDQuery:
     def filter_pads(self, db: Session, filters: QueryFilter, skip: int = 0, limit: int = 100) -> List[InkPad]:
+        reservation_crud.release_expired_reservations(db)
         query = db.query(InkPad).filter(InkPad.is_active == True)
 
         if filters.theme_id:
@@ -212,6 +214,24 @@ class CRUDQuery:
                     "pads_in_conflict": pads
                 },
                 level="warning"
+            ))
+
+        upcoming_expiring = reservation_crud.get_upcoming_expiring(db, within_minutes=10)
+        for item in upcoming_expiring:
+            alerts.append(AlertResponse(
+                alert_type="预约即将过期",
+                message=f"预约#{item['reservation_id']} 拓包「{item['pad_number'] or '-'}」将在{item['minutes_left']}分钟后过期，预约人：{item['guide_name'] or '-'}",
+                details=item,
+                level="warning"
+            ))
+
+        expired_unpicked = reservation_crud.get_expired_unpicked(db)
+        for item in expired_unpicked:
+            alerts.append(AlertResponse(
+                alert_type="预约已过期未领取",
+                message=f"预约#{item['reservation_id']} 拓包「{item['pad_number'] or '-'}」已过期{item['overdue_minutes']}分钟未领取，预约人：{item['guide_name'] or '-'}",
+                details=item,
+                level="error"
             ))
 
         return alerts
