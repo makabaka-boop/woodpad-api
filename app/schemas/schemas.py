@@ -432,3 +432,37 @@ class ReservationStatisticsResponse(BaseModel):
     conversion_rate: ReservationConversionRate
     timeout_stats: ReservationTimeoutStats
     theme_heat: List[ThemeReservationHeat]
+
+
+class ReservationExpiringItem(BaseModel):
+    reservation_id: int
+    pad_id: Optional[int]
+    pad_number: Optional[str] = None
+    theme_name: Optional[str] = None
+    cabinet_location: Optional[str] = None
+    guide_id: int
+    guide_name: Optional[str] = None
+    reserve_time: datetime
+    expire_time: datetime
+    minutes_left: float
+    status: str
+
+    class Config:
+        from_attributes = True
+
+
+class ReservationExpiredItem(BaseModel):
+    reservation_id: int
+    pad_id: Optional[int]
+    pad_number: Optional[str] = None
+    theme_name: Optional[str] = None
+    cabinet_location: Optional[str] = None
+    guide_id: int
+    guide_name: Optional[str] = None
+    reserve_time: datetime
+    expire_time: datetime
+    overdue_minutes: float
+    status: str
+
+    class Config:
+        from_attributes = True

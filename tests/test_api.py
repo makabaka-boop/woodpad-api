@@ -887,3 +887,79 @@ def test_reservation_timeout_release(client, auth_headers, test_data, db_session
     pad = db_session.query(InkPad).filter(InkPad.id == pad_id).first()
     db_session.refresh(pad)
     assert pad.status == "待领出"
+
+
+def test_expired_reservation_released_on_create(client, auth_headers, test_data, db_session):
+    from app.models.models import Reservation
+
+    pad_id = test_data["pad"].id
+    guide_id = test_data["guide"].id
+
+    first_resp = client.post(
+        f"{settings.API_V1_STR}/field/reservations",
+        headers=auth_headers,
+        json={"pad_id": pad_id, "guide_id": guide_id}
+    )
+    assert first_resp.status_code == 201
+    first_id = first_resp.json()["id"]
+
+    expired = db_session.query(Reservation).filter(Reservation.id == first_id).first()
+    expired.expire_time = datetime.utcnow() - timedelta(minutes=10)
+    db_session.commit()
+
+    second_resp = client.post(
+        f"{settings.API_V1_STR}/field/reservations",
+        headers=auth_headers,
+        json={"pad_id": pad_id, "guide_id": guide_id}
+    )
+    assert second_resp.status_code == 201, second_resp.text
+
+    db_session.refresh(expired)
+    assert expired.status == "超时释放"
+    assert expired.cancel_reason and "超时" in expired.cancel_reason
+
+    pad = db_session.query(InkPad).filter(InkPad.id == pad_id).first()
+    db_session.refresh(pad)
+    assert pad.status == "已预约待领取"
+
+
+def test_reservation_pad_theme_mismatch_rejected(client, auth_headers, test_data, db_session):
+    from app.models.models import WoodTheme
+
+    other_theme = WoodTheme(name="其他主题")
+    db_session.add(other_theme)
+    db_session.commit()
+    db_session.refresh(other_theme)
+
+    response = client.post(
+        f"{settings.API_V1_STR}/field/reservations",
+        headers=auth_headers,
+        json={
+            "pad_id": test_data["pad"].id,
+            "guide_id": test_data["guide"].id,
+            "theme_id": other_theme.id
+        }
+    )
+    assert response.status_code == 400
+    assert "主题" in response.json()["detail"]
+
+
+def test_reservation_pad_cabinet_mismatch_rejected(client, auth_headers, test_data, db_session):
+    from app.models.models import Cabinet
+
+    other_cabinet = Cabinet(location="B-99")
+    db_session.add(other_cabinet)
+    db_session.commit()
+    db_session.refresh(other_cabinet)
+
+    response = client.post(
+        f"{settings.API_V1_STR}/field/reservations",
+        headers=auth_headers,
+        json={
+            "pad_id": test_data["pad"].id,
+            "guide_id": test_data["guide"].id,
+            "cabinet_id": other_cabinet.id
+        }
+    )
+    assert response.status_code == 400
+    assert "柜位" in response.json()["detail"]

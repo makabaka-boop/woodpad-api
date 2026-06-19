@@ -13,7 +13,8 @@ from app.schemas.schemas import (
     StatisticsResponse, AlertResponse,
     ReservationFilter, ReservationResponse,
     ReservationStatisticsResponse, ReservationConversionRate,
-    ReservationTimeoutStats, ThemeReservationHeat
+    ReservationTimeoutStats, ThemeReservationHeat,
+    ReservationExpiringItem, ReservationExpiredItem
 )
 
 router = APIRouter(prefix="/query", tags=["查询统计"])
@@ -247,3 +248,34 @@ def get_reservation_statistics(
         timeout_stats=ReservationTimeoutStats(**timeout_data),
         theme_heat=[ThemeReservationHeat(**t) for t in theme_heat_data]
     )
+
+
+@router.get("/reservations/upcoming-expiring", response_model=List[ReservationExpiringItem])
+def get_upcoming_expiring_reservations(
+    within_minutes: int = Query(10, ge=1, le=1440, description="多少分钟内即将过期"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    查询即将过期的预约（默认 10 分钟内将过期）。
+
+    - **within_minutes**: 时间窗口（分钟），默认 10
+    - 仅返回 `已预约待领取` 且尚未到期但临近的记录
+    - 响应中 `minutes_left` 表示距离过期还剩多少分钟
+    """
+    return reservation.get_upcoming_expiring(db, within_minutes=within_minutes)
+
+
+@router.get("/reservations/expired-unpicked", response_model=List[ReservationExpiredItem])
+def get_expired_unpicked_reservations(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    查询已过期且未领取的预约提醒列表。
+
+    - 包括状态为 `已预约待领取`（系统尚未识别释放）以及已被自动 `超时释放` 的预约
+    - 响应中 `overdue_minutes` 表示已过期多少分钟
+    - 系统在调用 `/query/reservations` 等接口时也会自动识别并释放超时预约
+    """
+    return reservation.get_expired_unpicked(db)

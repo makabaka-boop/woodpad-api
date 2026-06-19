@@ -39,6 +39,16 @@ class CRUDReservation:
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="拓包不存在或已停用"
                 )
+            if theme_id is not None and pad.theme_id != theme_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="指定拓包与所选木版主题不匹配"
+                )
+            if cabinet_id is not None and pad.cabinet_id != cabinet_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="指定拓包与所选柜位不匹配"
+                )
             if not pad.reservation_enabled:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -92,6 +102,8 @@ class CRUDReservation:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="必须指定拓包ID、木版主题或柜位中的至少一项"
             )
+
+        self.release_expired_reservations(db)
 
         guide = self._validate_guide(db, obj_in.guide_id)
         pad = self._find_available_pad(db, obj_in.theme_id, obj_in.cabinet_id, obj_in.pad_id)
@@ -352,6 +364,67 @@ class CRUDReservation:
             }
             for r in results
         ]
+
+    def get_upcoming_expiring(
+        self,
+        db: Session,
+        within_minutes: int = 10
+    ) -> List[dict]:
+        self.release_expired_reservations(db)
+        now = datetime.utcnow()
+        threshold = now + timedelta(minutes=within_minutes)
+
+        reservations = db.query(Reservation).filter(
+            Reservation.status == "已预约待领取",
+            Reservation.expire_time > now,
+            Reservation.expire_time <= threshold
+        ).order_by(Reservation.expire_time.asc()).all()
+
+        result: List[dict] = []
+        for r in reservations:
+            minutes_left = (r.expire_time - now).total_seconds() / 60
+            result.append({
+                "reservation_id": r.id,
+                "pad_id": r.pad_id,
+                "pad_number": r.pad.pad_number if r.pad else None,
+                "theme_name": r.theme.name if r.theme else (r.pad.theme.name if r.pad and r.pad.theme else None),
+                "cabinet_location": r.cabinet.location if r.cabinet else (r.pad.cabinet.location if r.pad and r.pad.cabinet else None),
+                "guide_id": r.guide_id,
+                "guide_name": r.guide.name if r.guide else None,
+                "reserve_time": r.reserve_time,
+                "expire_time": r.expire_time,
+                "minutes_left": round(minutes_left, 2),
+                "status": r.status
+            })
+        return result
+
+    def get_expired_unpicked(self, db: Session) -> List[dict]:
+        self.release_expired_reservations(db)
+        now = datetime.utcnow()
+
+        reservations = db.query(Reservation).filter(
+            Reservation.status.in_(["已预约待领取", "超时释放"]),
+            Reservation.expire_time < now,
+            Reservation.pickup_time.is_(None)
+        ).order_by(Reservation.expire_time.asc()).all()
+
+        result: List[dict] = []
+        for r in reservations:
+            overdue_minutes = (now - r.expire_time).total_seconds() / 60
+            result.append({
+                "reservation_id": r.id,
+                "pad_id": r.pad_id,
+                "pad_number": r.pad.pad_number if r.pad else None,
+                "theme_name": r.theme.name if r.theme else (r.pad.theme.name if r.pad and r.pad.theme else None),
+                "cabinet_location": r.cabinet.location if r.cabinet else (r.pad.cabinet.location if r.pad and r.pad.cabinet else None),
+                "guide_id": r.guide_id,
+                "guide_name": r.guide.name if r.guide else None,
+                "reserve_time": r.reserve_time,
+                "expire_time": r.expire_time,
+                "overdue_minutes": round(overdue_minutes, 2),
+                "status": r.status
+            })
+        return result
 
 
 reservation = CRUDReservation()
