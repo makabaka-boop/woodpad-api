@@ -5,7 +5,8 @@ from contextlib import asynccontextmanager
 from app.core.config import settings
 from app.core.database import engine, Base, SessionLocal
 from app.core.security import init_default_admin
-from app.models.models import User, WoodTheme, Cabinet, Guide, InkBatch, InkPad, BorrowRecord, Reservation
+from app.models.models import User, WoodTheme, Cabinet, Guide, InkBatch, InkPad, BorrowRecord, Reservation, SystemConfig
+from app.crud.crud_reservation import reservation
 
 from app.api.routers import auth, admin, field, query
 
@@ -16,6 +17,7 @@ async def lifespan(app: FastAPI):
     db = SessionLocal()
     try:
         init_default_admin(db)
+        reservation.init_default_global_config(db)
     finally:
         db.close()
     yield

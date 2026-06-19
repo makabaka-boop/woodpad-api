@@ -3,13 +3,14 @@ from datetime import datetime, timedelta
 from typing import List, Dict, Any
 from sqlalchemy import and_, func, case
 
-from app.models.models import BorrowRecord, InkPad, WoodTheme, Cabinet, Guide, InkBatch
+from app.models.models import BorrowRecord, InkPad, WoodTheme, Cabinet, Guide, InkBatch, Reservation
 from app.schemas.schemas import (
     QueryFilter, StatisticsResponse, HighLossTheme,
     PendingCleanItem, DurationDistribution, AlertResponse
 )
 from app.core.config import settings
 from app.crud.crud_borrow import borrow
+from app.crud.crud_reservation import reservation
 
 
 class CRUDQuery:
@@ -210,6 +211,81 @@ class CRUDQuery:
                     "cabinet_location": location,
                     "cabinet_id": pads[0]["cabinet_id"] if pads else None,
                     "pads_in_conflict": pads
+                },
+                level="warning"
+            ))
+
+        now = datetime.utcnow()
+        global_config = reservation.get_global_config(db)
+        auto_release_enabled = global_config.get("auto_release_enabled", True)
+        reminder_minutes = global_config.get("upcoming_reminder_minutes", 10)
+        upcoming_threshold = now + timedelta(minutes=reminder_minutes)
+
+        expired_unclaimed = db.query(Reservation).filter(
+            Reservation.status == "已预约待领取",
+            Reservation.expire_time < now
+        ).all()
+
+        for item in expired_unclaimed:
+            expired_minutes = int((now - item.expire_time).total_seconds() / 60)
+            pad_number = item.pad.pad_number if item.pad else ""
+            guide_name = item.guide.name if item.guide else ""
+
+            if auto_release_enabled:
+                item.status = "超时释放"
+                item.cancel_time = now
+                item.cancel_reason = "预约超时未领取，自动释放"
+                if item.pad_id:
+                    pad = db.query(InkPad).filter(InkPad.id == item.pad_id).first()
+                    if pad and pad.status == "已预约待领取":
+                        pad.status = "待领出"
+                message = f"预约「{pad_number}」已过期{expired_minutes}分钟未领取，讲解员：{guide_name}，系统已自动释放"
+            else:
+                message = f"预约「{pad_number}」已过期{expired_minutes}分钟未领取，讲解员：{guide_name}，请管理员手动处理"
+
+            alerts.append(AlertResponse(
+                alert_type="预约已过期未领取",
+                message=message,
+                details={
+                    "reservation_id": item.id,
+                    "pad_id": item.pad_id,
+                    "pad_number": pad_number,
+                    "guide_id": item.guide_id,
+                    "guide_name": guide_name,
+                    "expire_time": item.expire_time.isoformat(),
+                    "expired_minutes": expired_minutes,
+                    "auto_released": auto_release_enabled
+                },
+                level="error"
+            ))
+
+        if expired_unclaimed and auto_release_enabled:
+            db.commit()
+
+        upcoming_reservations = db.query(Reservation).filter(
+            Reservation.status == "已预约待领取",
+            Reservation.expire_time > now,
+            Reservation.expire_time <= upcoming_threshold
+        ).order_by(Reservation.expire_time.asc()).all()
+
+        for item in upcoming_reservations:
+            remaining = int((item.expire_time - now).total_seconds() / 60)
+            pad_number = item.pad.pad_number if item.pad else ""
+            guide_name = item.guide.name if item.guide else ""
+            theme_name = item.theme.name if item.theme else ""
+            alerts.append(AlertResponse(
+                alert_type="预约即将过期",
+                message=f"预约「{pad_number}」即将在{remaining}分钟后过期，讲解员：{guide_name}",
+                details={
+                    "reservation_id": item.id,
+                    "pad_id": item.pad_id,
+                    "pad_number": pad_number,
+                    "guide_id": item.guide_id,
+                    "guide_name": guide_name,
+                    "theme_name": theme_name,
+                    "reserve_time": item.reserve_time.isoformat(),
+                    "expire_time": item.expire_time.isoformat(),
+                    "remaining_minutes": remaining
                 },
                 level="warning"
             ))
